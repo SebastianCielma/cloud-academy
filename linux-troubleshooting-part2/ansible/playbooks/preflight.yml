@@ -1,0 +1,58 @@
+---
+- name: Verify fault was applied
+  hosts: lab
+  become: true
+  tasks:
+    - name: Read systemd state for LNX-101
+      ansible.builtin.command: systemctl is-active orders-api
+      register: active
+      changed_when: false
+      failed_when: active.rc == 0
+      when: scenario == 'lnx-101'
+    - name: Check LNX-102 fails under load
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request
+        failures=0
+        for i in range(400):
+          try:
+            with urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2) as r:
+              if r.status != 200: failures+=1
+          except Exception: failures+=1
+        assert failures>0, 'fault not reproduced'
+        print('expected failures:', failures)
+        PY
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: scenario == 'lnx-102'
+
+    - name: LNX-201 - verify service memory failure is reproducible
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request
+        try:
+            urllib.request.urlopen('http://127.0.0.1:8080/work',timeout=8).read()
+        except Exception:
+            print('Expected memory-constrained failure reproduced')
+        else:
+            raise SystemExit('Memory fault was not reproduced')
+        PY
+      args: {executable: /bin/bash}
+      changed_when: false
+      when: scenario == 'lnx-201'
+    - name: LNX-202/203/204 - verify failing storage transaction
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request, urllib.error
+        try:
+            urllib.request.urlopen('http://127.0.0.1:8080/orders',timeout=5).read()
+        except urllib.error.HTTPError as e:
+            assert e.code == 507, 'expected HTTP 507, got %s' % e.code
+            print('Expected storage failure reproduced')
+        else:
+            raise SystemExit('Storage fault was not reproduced')
+        PY
+      args: {executable: /bin/bash}
+      changed_when: false
+      when: scenario in ['lnx-202','lnx-203','lnx-204']

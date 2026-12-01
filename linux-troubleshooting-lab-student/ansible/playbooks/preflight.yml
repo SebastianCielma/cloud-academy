@@ -1,0 +1,28 @@
+---
+- name: Verify fault was applied
+  hosts: lab
+  become: true
+  tasks:
+    - name: Read systemd state for LNX-101
+      ansible.builtin.command: systemctl is-active orders-api
+      register: active
+      changed_when: false
+      failed_when: active.rc == 0
+      when: scenario == 'lnx-101'
+    - name: Check LNX-102 fails under load
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request
+        failures=0
+        for i in range(400):
+          try:
+            with urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2) as r:
+              if r.status != 200: failures+=1
+          except Exception: failures+=1
+        assert failures>0, 'fault not reproduced'
+        print('expected failures:', failures)
+        PY
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: scenario == 'lnx-102'

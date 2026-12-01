@@ -1,0 +1,6 @@
+config.json
+.runs/
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+*.tfstate*
+__pycache__/

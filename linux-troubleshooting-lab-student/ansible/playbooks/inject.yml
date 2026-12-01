@@ -1,0 +1,25 @@
+---
+- name: Inject selected incident
+  hosts: lab
+  become: true
+  tasks:
+    - name: LNX-101 - corrupt application port environment
+      ansible.builtin.copy:
+        content: "ORDERS_BIND_PORT=not_a_number\n"
+        dest: /etc/orders-api/orders.env
+        mode: '0644'
+      when: scenario == 'lnx-101'
+    - name: LNX-102 - deploy faulty leaking application
+      ansible.builtin.copy:
+        src: ../files/leaky_app.py
+        dest: /opt/orders-api/app.py
+        mode: '0755'
+      when: scenario == 'lnx-102'
+    - name: Restart orders API after injection
+      ansible.builtin.systemd_service:
+        name: orders-api
+        state: restarted
+      failed_when: false
+    - name: Wait for initial startup stabilization
+      ansible.builtin.pause:
+        seconds: 3

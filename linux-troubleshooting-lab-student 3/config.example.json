@@ -1,0 +1,6 @@
+{
+  "aws_region": "eu-central-1",
+  "allowed_ssh_cidr": "203.0.113.42/32",
+  "student_private_key": "~/.ssh/linuxlab_student",
+  "instance_type": "t3.small"
+}

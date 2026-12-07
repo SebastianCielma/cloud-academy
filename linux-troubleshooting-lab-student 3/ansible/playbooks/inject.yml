@@ -1,0 +1,98 @@
+---
+- name: Inject selected incident
+  hosts: lab
+  become: true
+  tasks:
+    - name: LNX-101 - corrupt application port environment
+      ansible.builtin.copy:
+        content: "ORDERS_BIND_PORT=not_a_number\n"
+        dest: /etc/orders-api/orders.env
+        mode: '0644'
+      when: scenario == 'lnx-101'
+    - name: LNX-102 - deploy faulty leaking application
+      ansible.builtin.copy:
+        src: ../files/leaky_app.py
+        dest: /opt/orders-api/app.py
+        mode: '0755'
+      when: scenario == 'lnx-102'
+    - name: Restart orders API after injection
+      ansible.builtin.systemd_service:
+        name: orders-api
+        state: restarted
+      failed_when: false
+    - name: Wait for initial startup stabilization
+      ansible.builtin.pause:
+        seconds: 3
+
+    - name: LNX-201 - restrict application memory at systemd cgroup level
+      ansible.builtin.copy:
+        content: "[Service]\nMemoryMax=65M\n"
+        dest: /etc/systemd/system/orders-api.service.d/memory.conf
+        mode: '0644'
+      when: scenario == 'lnx-201'
+    - name: Part 2 storage - install isolated tmpfs with size and inode limits
+      ansible.builtin.command: >-
+        mount -t tmpfs -o rw,size=16m,nr_inodes={{ '128' if scenario == 'lnx-203' else '4096' }},mode=0777 tmpfs /srv/orders-data
+      when: scenario in ['lnx-202','lnx-203','lnx-204']
+    - name: LNX-202 - fill dedicated filesystem with bounded test data
+      ansible.builtin.shell: |
+        dd if=/dev/zero of=/srv/orders-data/filler.dat bs=1M count=20 status=none 2>/dev/null || true
+        df -h /srv/orders-data
+      args: {executable: /bin/bash}
+      when: scenario == 'lnx-202'
+    - name: LNX-203 - exhaust inode budget with small files
+      ansible.builtin.shell: |
+        for n in $(seq 1 250); do
+          touch "/srv/orders-data/file-$n" 2>/dev/null || break
+        done
+        df -i /srv/orders-data
+      args: {executable: /bin/bash}
+      when: scenario == 'lnx-203'
+    - name: LNX-204 - remount dedicated filesystem as read only
+      ansible.builtin.command: mount -o remount,ro /srv/orders-data
+      when: scenario == 'lnx-204'
+    - name: Apply updated service constraints
+      ansible.builtin.systemd_service:
+        name: orders-api
+        daemon_reload: true
+        state: restarted
+      when: scenario in ['lnx-201','lnx-202','lnx-203','lnx-204']
+
+    - name: LNX-301 - create systemd-resolved override directory
+      ansible.builtin.file:
+        path: /etc/systemd/resolved.conf.d
+        state: directory
+        mode: '0755'
+      when: scenario == 'lnx-301'
+    - name: LNX-301 - install incorrect upstream DNS resolver (SSH by IP unaffected)
+      ansible.builtin.copy:
+        dest: /etc/systemd/resolved.conf.d/99-training-network.conf
+        mode: '0644'
+        content: |
+          [Resolve]
+          DNS=127.0.0.2
+          FallbackDNS=
+          Domains=~.
+      when: scenario == 'lnx-301'
+    - name: LNX-301 - restart resolver
+      ansible.builtin.systemd_service:
+        name: systemd-resolved
+        state: restarted
+      when: scenario == 'lnx-301'
+    - name: LNX-302 - reject only LOCAL backend traffic, not SSH
+      ansible.builtin.command: iptables -I INPUT 1 -i lo -p tcp --dport 9090 -j REJECT
+      when: scenario == 'lnx-302'
+    - name: LNX-303 - move backend listening port away from expected port
+      ansible.builtin.copy:
+        dest: /etc/orders-api/backend.env
+        content: "BACKEND_PORT=9091\n"
+        mode: '0644'
+      when: scenario == 'lnx-303'
+    - name: LNX-303 - restart backend after configuration change
+      ansible.builtin.systemd_service:
+        name: payments-backend
+        state: restarted
+      when: scenario == 'lnx-303'
+    - name: LNX-304 - install specific blackhole route ONLY for test namespace IP
+      ansible.builtin.command: ip route replace blackhole 10.77.0.2/32
+      when: scenario == 'lnx-304'

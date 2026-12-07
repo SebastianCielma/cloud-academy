@@ -1,0 +1,101 @@
+---
+- name: Verify fault was applied
+  hosts: lab
+  become: true
+  tasks:
+    - name: Read systemd state for LNX-101
+      ansible.builtin.command: systemctl is-active orders-api
+      register: active
+      changed_when: false
+      failed_when: active.rc == 0
+      when: scenario == 'lnx-101'
+    - name: Check LNX-102 fails under load
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request
+        failures=0
+        for i in range(400):
+          try:
+            with urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2) as r:
+              if r.status != 200: failures+=1
+          except Exception: failures+=1
+        assert failures>0, 'fault not reproduced'
+        print('expected failures:', failures)
+        PY
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: scenario == 'lnx-102'
+
+    - name: LNX-201 - verify service memory failure is reproducible
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request
+        try:
+            urllib.request.urlopen('http://127.0.0.1:8080/work',timeout=8).read()
+        except Exception:
+            print('Expected memory-constrained failure reproduced')
+        else:
+            raise SystemExit('Memory fault was not reproduced')
+        PY
+      args: {executable: /bin/bash}
+      changed_when: false
+      when: scenario == 'lnx-201'
+    - name: LNX-202/203/204 - verify failing storage transaction
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import urllib.request, urllib.error
+        try:
+            urllib.request.urlopen('http://127.0.0.1:8080/orders',timeout=5).read()
+        except urllib.error.HTTPError as e:
+            assert e.code == 507, 'expected HTTP 507, got %s' % e.code
+            print('Expected storage failure reproduced')
+        else:
+            raise SystemExit('Storage fault was not reproduced')
+        PY
+      args: {executable: /bin/bash}
+      changed_when: false
+      when: scenario in ['lnx-202','lnx-203','lnx-204']
+
+    - name: Part 3 - SSH must remain active
+      ansible.builtin.command: systemctl is-active ssh
+      register: ssh_active
+      changed_when: false
+      failed_when: ssh_active.stdout.strip() != 'active'
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - frontend health endpoint should remain reachable
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/health
+        status_code: 200
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - verify dependency outage was reproduced
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/orders
+        status_code: 502
+      register: network_failure
+      retries: 4
+      delay: 2
+      until: network_failure is succeeded
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - prove DNS failed for scenario 301
+      ansible.builtin.command: getent ahostsv4 example.com
+      register: dns_test
+      changed_when: false
+      failed_when: dns_test.rc == 0
+      when: scenario == 'lnx-301'
+    - name: Part 3 - verify test traffic block rule exists
+      ansible.builtin.command: iptables -C INPUT -i lo -p tcp --dport 9090 -j REJECT
+      changed_when: false
+      when: scenario == 'lnx-302'
+    - name: Part 3 - verify backend listens on incorrect port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 9091
+        timeout: 5
+      when: scenario == 'lnx-303'
+    - name: Part 3 - verify blackhole route exists
+      ansible.builtin.command: ip route show 10.77.0.2/32
+      register: route_status
+      changed_when: false
+      failed_when: "'blackhole' not in route_status.stdout"
+      when: scenario == 'lnx-304'

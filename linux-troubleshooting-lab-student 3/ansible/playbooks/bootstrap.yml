@@ -1,0 +1,162 @@
+---
+- name: Prepare healthy orders API
+  hosts: lab
+  become: true
+  tasks:
+    - name: Ensure Python is installed
+      ansible.builtin.apt:
+        name: [python3, curl]
+        update_cache: true
+        state: present
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop: [/opt/orders-api, /etc/orders-api, /etc/systemd/system/orders-api.service.d]
+    - name: Install app
+      ansible.builtin.copy:
+        src: ../files/app.py
+        dest: /opt/orders-api/app.py
+        mode: '0755'
+    - name: Install application environment
+      ansible.builtin.copy:
+        content: "ORDERS_BIND_PORT=8080\n"
+        dest: /etc/orders-api/orders.env
+        mode: '0644'
+    - name: Install systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/orders-api.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Training orders API
+          After=network.target
+          [Service]
+          Type=simple
+          User=ubuntu
+          EnvironmentFile=/etc/orders-api/orders.env
+          ExecStart=/usr/bin/python3 /opt/orders-api/app.py
+          Restart=on-failure
+          RestartSec=2
+          LimitNOFILE=256
+          [Install]
+          WantedBy=multi-user.target
+    - name: Start orders API
+      ansible.builtin.systemd_service:
+        name: orders-api
+        daemon_reload: true
+        enabled: true
+        state: restarted
+    - name: Check healthy baseline
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/health
+        status_code: 200
+      retries: 5
+      delay: 2
+      register: baseline
+      until: baseline is succeeded
+
+    - name: Install Part 2 training workload
+      ansible.builtin.copy:
+        src: ../files/part2_app.py
+        dest: /opt/orders-api/app.py
+        mode: '0755'
+      when: scenario in ['lnx-201','lnx-202','lnx-203','lnx-204']
+    - name: Create isolated filesystem directory for Part 2
+      ansible.builtin.file:
+        path: /srv/orders-data
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+      when: scenario in ['lnx-201','lnx-202','lnx-203','lnx-204']
+    - name: Activate new workload
+      ansible.builtin.systemd_service:
+        name: orders-api
+        state: restarted
+      when: scenario in ['lnx-201','lnx-202','lnx-203','lnx-204']
+
+    - name: Part 3 - install network tools
+      ansible.builtin.apt:
+        name: [iproute2, iptables, dnsutils]
+        state: present
+        update_cache: false
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - deploy frontend
+      ansible.builtin.copy:
+        src: ../files/network_frontend.py
+        dest: /opt/orders-api/app.py
+        mode: '0755'
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - backend executable
+      ansible.builtin.copy:
+        src: ../files/network_backend.py
+        dest: /opt/orders-api/backend.py
+        mode: '0755'
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - prepare dedicated namespace for the routing incident
+      ansible.builtin.shell: |
+        ip netns add lab-backend
+        ip link add veth-lab type veth peer name veth-back
+        ip link set veth-back netns lab-backend
+        ip addr add 10.77.0.1/30 dev veth-lab
+        ip link set veth-lab up
+        ip netns exec lab-backend ip addr add 10.77.0.2/30 dev veth-back
+        ip netns exec lab-backend ip link set lo up
+        ip netns exec lab-backend ip link set veth-back up
+      args:
+        creates: /run/netns/lab-backend
+        executable: /bin/bash
+      when: scenario == 'lnx-304'
+    - name: Part 3 - frontend environment
+      ansible.builtin.copy:
+        dest: /etc/orders-api/orders.env
+        mode: '0644'
+        content: |
+          ORDERS_BIND_PORT=8080
+          BACKEND_HOST={{ '10.77.0.2' if scenario == 'lnx-304' else '127.0.0.1' }}
+          BACKEND_PORT=9090
+          CHECK_UPSTREAM_DNS={{ '1' if scenario == 'lnx-301' else '0' }}
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - backend environment
+      ansible.builtin.copy:
+        dest: /etc/orders-api/backend.env
+        mode: '0644'
+        content: "BACKEND_PORT=9090\n"
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - backend service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/payments-backend.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Training payments backend
+          After=network.target
+          [Service]
+          Type=simple
+          User=root
+          EnvironmentFile=/etc/orders-api/backend.env
+          ExecStart={{ '/usr/sbin/ip netns exec lab-backend' if scenario == 'lnx-304' else '' }} /usr/bin/python3 /opt/orders-api/backend.py
+          Restart=on-failure
+          RestartSec=2
+          [Install]
+          WantedBy=multi-user.target
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - start services with healthy baseline
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        daemon_reload: true
+        enabled: true
+        state: restarted
+      loop: [payments-backend, orders-api]
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
+    - name: Part 3 - assert healthy baseline
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/orders
+        status_code: 200
+      register: baseline_network
+      until: baseline_network is succeeded
+      retries: 5
+      delay: 2
+      when: scenario in ['lnx-301','lnx-302','lnx-303','lnx-304']
